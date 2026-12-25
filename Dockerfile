@@ -3,3 +3,4 @@ WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 COPY relaydesk.py worker.py receiver.py dashboard.html ./
+USER 10001:10001

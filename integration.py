@@ -1,6 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 from uuid import uuid4
 
 from smoke import request, wait_for
@@ -21,6 +22,7 @@ def expect_error(code, url, method, data=None, **options):
 
 
 def main():
+    verify_intake_validation()
     request(MODE, 'PUT', {'status': 400})
     key = str(uuid4())
     event = {'payload': {'order_id': 418}, 'destinations': ['warehouse', 'crm']}
@@ -59,6 +61,28 @@ def main():
     recovered = wait_for(exhausted_url, lambda row: row['status'] == 'delivered')
     assert recovered['attempts'] == 6 and recovered['history'][-1]['number'] == 6
     print('Verified concurrent intake, independent destinations, retry conflict, Retry-After and preserved history.')
+
+
+def verify_intake_validation():
+    key = str(uuid4())
+    saved = request(DELIVERIES, 'POST', {'payload': {'value': True}, 'destinations': ['crm']}, key=key)
+    expect_error(409, DELIVERIES, 'POST', {'payload': {'value': 1}, 'destinations': ['crm']}, key=key)
+    for data, expected in (
+        (b'{"payload":{"value":NaN}}', 422),
+        (b'{"payload":{"value":"\\u0000"}}', 422),
+        (iter([b'x' * 131072] * 3), 413),
+    ):
+        incoming = Request(DELIVERIES, data=data, method='POST', headers={'Content-Type': 'application/json'})
+        try:
+            with urlopen(incoming, timeout=5):
+                raise AssertionError(f'Expected HTTP {expected}')
+        except HTTPError as error:
+            with error:
+                assert error.code == expected, error.code
+    recent = request(DELIVERIES)
+    assert any(item['id'] == saved['id'] for item in recent)
+    assert all('payload' not in item for item in recent)
+    assert request(f"{DELIVERIES}/{saved['id']}")['payload'] == {'value': True}
 
 
 if __name__ == '__main__':

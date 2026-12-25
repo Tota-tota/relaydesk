@@ -3,6 +3,8 @@ import os
 import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from http.client import HTTPException
+from math import ceil
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -25,7 +27,7 @@ def retry_after(value):
     except ValueError:
         try:
             seconds = (parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds()
-            return min(86400, max(0, int(seconds + 0.999)))
+            return min(86400, max(0, ceil(seconds)))
         except (TypeError, ValueError, OverflowError):
             return 0
 
@@ -44,8 +46,8 @@ def send(delivery):
             retryable = error.code in {408, 429} or 500 <= error.code < 600
             return ('pending' if retryable else 'failed', f'HTTP {error.code}',
                     retry_after(error.headers.get('Retry-After')) if retryable else 0)
-    except (URLError, OSError):
-        return 'pending', 'Connection failed or timed out', 0
+    except (URLError, OSError, HTTPException):
+        return 'pending', 'Connection failed, timed out or returned invalid HTTP', 0
 
 
 def process_one():

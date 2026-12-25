@@ -1,18 +1,53 @@
-import os
 import base64
+import json
+import os
 import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.error import URLError
+from urllib.request import Request as HTTPRequest, urlopen
 from uuid import UUID, uuid4
 
 import psycopg
 from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
-from pydantic import BaseModel, Field
-from urllib.request import Request as HTTPRequest, urlopen
-from urllib.error import URLError
+from pydantic import BaseModel, Field, field_validator
+
+
+class BodyLimit:
+    def __init__(self, app, limit):
+        self.app = app
+        self.limit = limit
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] != 'http' or scope['method'] not in {'POST', 'PUT'}:
+            return await self.app(scope, receive, send)
+        chunks = bytearray()
+        while True:
+            message = await receive()
+            if message['type'] == 'http.disconnect':
+                return
+            chunk = message.get('body', b'')
+            if len(chunks) + len(chunk) > self.limit:
+                response = JSONResponse({'detail': 'Request body exceeds 256 KiB'}, status_code=413)
+                return await response(scope, receive, send)
+            chunks.extend(chunk)
+            if not message.get('more_body', False):
+                break
+
+        pending = True
+
+        async def replay():
+            nonlocal pending
+            if pending:
+                pending = False
+                return {'type': 'http.request', 'body': bytes(chunks), 'more_body': False}
+            return await receive()
+
+        await self.app(scope, replay, send)
 
 
 def destinations():
@@ -23,11 +58,12 @@ def destinations():
 
 
 def connect():
-    return psycopg.connect(os.environ['DATABASE_URL'], row_factory=dict_row)
+    return psycopg.connect(os.environ['DATABASE_URL'], row_factory=dict_row, connect_timeout=3)
 
 
 def initialize():
     with connect() as db:
+        db.execute('SELECT pg_advisory_xact_lock(716254812)')
         db.execute('''CREATE TABLE IF NOT EXISTS deliveries (
             id uuid PRIMARY KEY, payload jsonb NOT NULL,
             status text NOT NULL DEFAULT 'pending', attempts integer NOT NULL DEFAULT 0,
@@ -46,6 +82,7 @@ def initialize():
         db.execute('''CREATE INDEX IF NOT EXISTS deliveries_pending_due
             ON deliveries (due, id) WHERE status = 'pending' ''')
         db.execute('CREATE INDEX IF NOT EXISTS deliveries_event_id ON deliveries (event_id)')
+        db.execute('CREATE INDEX IF NOT EXISTS deliveries_recent ON deliveries (created DESC, id DESC)')
         db.execute('''CREATE TABLE IF NOT EXISTS intake (
             key text PRIMARY KEY, body jsonb NOT NULL, event_id uuid NOT NULL
         )''')
@@ -58,6 +95,19 @@ async def lifespan(app):
 
 
 app = FastAPI(title='RelayDesk', lifespan=lifespan)
+app.add_middleware(BodyLimit, limit=256 * 1024)
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, error: RequestValidationError):
+    return JSONResponse({'detail': [
+        {key: issue[key] for key in ('loc', 'msg', 'type')} for issue in error.errors()
+    ]}, status_code=422)
+
+
+@app.exception_handler(psycopg.errors.UntranslatableCharacter)
+async def unsupported_character(request: Request, error: psycopg.Error):
+    return JSONResponse({'detail': 'Payload contains a character unsupported by JSONB'}, status_code=422)
 
 
 @app.middleware('http')
@@ -81,6 +131,15 @@ async def access_control(request: Request, call_next):
 class Event(BaseModel):
     payload: dict
     destinations: list[str] = Field(default_factory=lambda: ['warehouse'], min_length=1, max_length=2)
+
+    @field_validator('payload')
+    @classmethod
+    def validate_json(cls, value):
+        try:
+            json.dumps(value, allow_nan=False, ensure_ascii=False).encode('utf-8')
+        except (ValueError, UnicodeError, RecursionError) as error:
+            raise ValueError('Payload must contain finite, valid UTF-8 JSON') from error
+        return value
 
 
 @app.get('/healthz', include_in_schema=False)
@@ -108,8 +167,9 @@ def enqueue(event: Event, idempotency_key: str | None = Header(default=None, min
                                   (idempotency_key, Jsonb(body), event_id)).fetchone()
             if inserted is None:
                 is_new = False
-                saved = db.execute('SELECT * FROM intake WHERE key = %s', (idempotency_key,)).fetchone()
-                if saved['body'] != body:
+                saved = db.execute('SELECT event_id, body = %s AS matches FROM intake WHERE key = %s',
+                                   (Jsonb(body), idempotency_key)).fetchone()
+                if not saved['matches']:
                     raise HTTPException(409, 'Idempotency key already used for different data')
                 event_id = saved['event_id']
         if is_new:
@@ -124,12 +184,14 @@ def enqueue(event: Event, idempotency_key: str | None = Header(default=None, min
 @app.get('/deliveries')
 def deliveries():
     with connect() as db:
-        return db.execute('SELECT * FROM deliveries ORDER BY created DESC LIMIT 50').fetchall()
+        return db.execute('''SELECT id, event_id, destination, status, attempts, due, created
+            FROM deliveries ORDER BY created DESC, id DESC LIMIT 50''').fetchall()
 
 
 @app.get('/deliveries/{delivery_id}')
 def delivery(delivery_id: UUID):
     with connect() as db:
+        db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
         record = db.execute('SELECT * FROM deliveries WHERE id = %s', (delivery_id,)).fetchone()
         if record is None:
             raise HTTPException(404, 'Delivery not found')
@@ -155,6 +217,7 @@ def retry(delivery_id: UUID):
 @app.get('/metrics')
 def metrics():
     with connect() as db:
+        db.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
         counts = db.execute('SELECT status, count(*) AS total FROM deliveries GROUP BY status').fetchall()
         timing = db.execute('''SELECT count(*) AS attempts,
             count(*) FILTER (WHERE outcome LIKE 'HTTP 2%') AS succeeded FROM attempts''').fetchone()
