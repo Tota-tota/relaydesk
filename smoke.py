@@ -4,10 +4,13 @@ import time
 from urllib.request import Request, urlopen
 
 
-def request(url, method='GET', data=None):
+def request(url, method='GET', data=None, *, key=None):
     body = json.dumps(data).encode() if data is not None else None
+    headers = {'Content-Type': 'application/json'}
+    if key is not None:
+        headers['Idempotency-Key'] = key
     with urlopen(Request(url, data=body, method=method,
-                         headers={'Content-Type': 'application/json'}), timeout=5) as response:
+                         headers=headers), timeout=5) as response:
         return json.load(response)
 
 

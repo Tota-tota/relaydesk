@@ -3,7 +3,7 @@ on: [push, pull_request]
 jobs:
   delivery:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
       - run: docker compose up --build --wait
@@ -11,5 +11,29 @@ jobs:
           id=$(python3 smoke.py prepare)
           docker compose restart worker
           python3 smoke.py recover "$id"
+      - run: docker compose up -d --scale worker=2 --wait
+      - run: python3 integration.py
+      - name: Measure one and two workers
+        run: |
+          docker compose up -d --scale worker=1 --wait
+          python3 benchmark.py | tee benchmark-one.json
+          docker compose up -d --scale worker=2 --wait
+          python3 benchmark.py | tee benchmark-two.json
+          printf '### Local Compose benchmark on GitHub Actions\n' >> "$GITHUB_STEP_SUMMARY"
+          printf '\nOne worker:\n```json\n' >> "$GITHUB_STEP_SUMMARY"
+          cat benchmark-one.json >> "$GITHUB_STEP_SUMMARY"
+          printf '```\n\nTwo workers:\n```json\n' >> "$GITHUB_STEP_SUMMARY"
+          cat benchmark-two.json >> "$GITHUB_STEP_SUMMARY"
+          printf '```\n' >> "$GITHUB_STEP_SUMMARY"
+      - run: |
+          python3 -m pip install playwright==1.51.0
+          python3 -m playwright install --with-deps chromium
+          python3 browser_demo.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: relaydesk-demo-and-benchmarks
+          path: |
+            demo-output/
+            benchmark-*.json
       - if: failure()
         run: docker compose logs
