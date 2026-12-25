@@ -10,6 +10,7 @@ Reviewed the intake API, database transitions, worker, Compose environment, brow
 | Recent deliveries included full event payloads. | Polling downloaded data the console did not use. | Project only summary fields and index descending creation order. Payloads remain on the detail endpoint. |
 | Unexpected receiver HTTP protocol errors could stop the worker. | A malformed response could keep a due event at the front of the queue. | Classify HTTP protocol errors as retryable transport failures. |
 | Schema initialization and container builds had avoidable exposure. | Concurrent startup could contend on DDL, and the Docker context included unrelated workspace files. | Serialize initialization with a transaction-scoped advisory lock, allowlist the build context and run the app image without root privileges. |
+| The previous FastAPI pin selected Starlette 0.46.2, which has published advisories. | Dependency maintenance was overdue even for the local demo. | Upgrade FastAPI and pin Starlette 1.11.2. Upgrade Uvicorn and Psycopg and rerun the full integration suite. See [old version advisories](https://pypi.org/pypi/starlette/0.46.2/json) and [installed version metadata](https://pypi.org/pypi/starlette/1.11.2/json). |
 
 ## Operational boundaries
 
