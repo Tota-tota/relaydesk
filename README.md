@@ -4,6 +4,8 @@ RelayDesk доставляет вебхуки из магазина на скл�
 
 [Видео демо и результаты проверок](https://github.com/Tota-tota/relaydesk/releases/latest) · [Сквозные тесты](https://github.com/Tota-tota/relaydesk/actions/workflows/smoke.yml)
 
+[Технический аудит](AUDIT.md) фиксирует исправления и ограничения. API принимает тело запроса до 256 КиБ, а список доставок возвращает сводные поля. Полный payload доступен в карточке доставки через API.
+
 ## Запуск
 
 ```sh
