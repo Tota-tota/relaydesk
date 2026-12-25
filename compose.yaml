@@ -1,0 +1,50 @@
+name: relaydesk
+x-app: &app
+  build: .
+  image: relaydesk-local
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: relaydesk
+      POSTGRES_PASSWORD: local-demo-password
+      POSTGRES_DB: relaydesk
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U relaydesk -d relaydesk']
+      interval: 2s
+      timeout: 2s
+      retries: 15
+  api:
+    <<: *app
+    command: uvicorn relaydesk:app --host 0.0.0.0
+    environment:
+      DATABASE_URL: &db-url postgresql://relaydesk:local-demo-password@db/relaydesk
+    ports: ['127.0.0.1:8000:8000']
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, python, -c, 'import urllib.request; urllib.request.urlopen("http://localhost:8000/openapi.json", timeout=2)']
+      interval: 2s
+      timeout: 3s
+      retries: 15
+  receiver:
+    <<: *app
+    command: uvicorn receiver:app --host 0.0.0.0
+    ports: ['127.0.0.1:8001:8000']
+  worker:
+    <<: *app
+    command: python -u worker.py
+    environment:
+      DATABASE_URL: *db-url
+      DESTINATION_URL: http://receiver:8000/events
+    depends_on:
+      api:
+        condition: service_healthy
+      receiver:
+        condition: service_started
+    restart: on-failure
+volumes:
+  db-data:
