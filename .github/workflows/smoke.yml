@@ -6,6 +6,9 @@ jobs:
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
       - run: docker compose up --build --wait
       - run: |
           id=$(python3 smoke.py prepare)
@@ -35,5 +38,12 @@ jobs:
           path: |
             demo-output/
             benchmark-*.json
+      - name: Verify restricted mode
+        run: |
+          RELAYDESK_DEMO=0 RELAYDESK_PASSWORD=ci-test-password docker compose up -d --wait api
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8000/)" = 401
+          test "$(curl -s -u operator:ci-test-password http://localhost:8000/configuration)" = '{"demo":false}'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -u operator:ci-test-password -X PUT -H 'Content-Type: application/json' -d '{"available":true}' http://localhost:8000/demo/mode)" = 404
+          test "$(curl -s -o /dev/null -w '%{http_code}' -u operator:ci-test-password -H 'Origin: https://other.example' -H 'Content-Type: application/json' -d '{"payload":{}}' http://localhost:8000/deliveries)" = 403
       - if: failure()
         run: docker compose logs

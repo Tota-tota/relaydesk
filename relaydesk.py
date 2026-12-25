@@ -45,6 +45,7 @@ def initialize():
         db.execute('ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS cycle_attempts integer NOT NULL DEFAULT 0')
         db.execute('''CREATE INDEX IF NOT EXISTS deliveries_pending_due
             ON deliveries (due, id) WHERE status = 'pending' ''')
+        db.execute('CREATE INDEX IF NOT EXISTS deliveries_event_id ON deliveries (event_id)')
         db.execute('''CREATE TABLE IF NOT EXISTS intake (
             key text PRIMARY KEY, body jsonb NOT NULL, event_id uuid NOT NULL
         )''')
@@ -86,6 +87,7 @@ def enqueue(event: Event, idempotency_key: str | None = Header(default=None, min
     if any(target not in destinations() for target in targets):
         raise HTTPException(422, 'Unknown destination')
     event_id = uuid4()
+    is_new = True
     body = {'payload': event.payload, 'destinations': targets}
     with connect() as db:
         if idempotency_key is not None:
@@ -93,11 +95,12 @@ def enqueue(event: Event, idempotency_key: str | None = Header(default=None, min
                 ON CONFLICT DO NOTHING RETURNING event_id''',
                                   (idempotency_key, Jsonb(body), event_id)).fetchone()
             if inserted is None:
+                is_new = False
                 saved = db.execute('SELECT * FROM intake WHERE key = %s', (idempotency_key,)).fetchone()
                 if saved['body'] != body:
                     raise HTTPException(409, 'Idempotency key already used for different data')
                 event_id = saved['event_id']
-        if idempotency_key is None or inserted is not None:
+        if is_new:
             for target in targets:
                 db.execute('''INSERT INTO deliveries (id, event_id, payload, destination)
                     VALUES (%s, %s, %s, %s)''', (uuid4(), event_id, Jsonb(event.payload), target))
@@ -152,6 +155,11 @@ def metrics():
 @app.get('/', include_in_schema=False)
 def dashboard():
     return FileResponse(Path(__file__).with_name('dashboard.html'))
+
+
+@app.get('/configuration')
+def configuration():
+    return {'demo': os.environ.get('RELAYDESK_DEMO') == '1'}
 
 
 class DemoMode(BaseModel):

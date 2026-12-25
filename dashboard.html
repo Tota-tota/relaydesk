@@ -18,6 +18,7 @@
   button:focus-visible, a:focus-visible { outline:3px solid var(--accent); outline-offset:3px; }
   .primary { background:var(--accent); color:white; border-color:var(--accent); }
   .toolbar { display:flex; flex-wrap:wrap; gap:.5rem; margin:1rem 0; }
+  [hidden] { display:none !important; }
   #notice { min-height:2rem; }
   .console { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.25fr); border:1px solid var(--line); background:white; }
   section { padding:1.1rem; min-width:0; }
@@ -123,6 +124,9 @@
   bind('offline', async () => { await api('/demo/mode', 'PUT', {available: false}); return 'Warehouse paused.'; });
   bind('online', async () => { await api('/demo/mode', 'PUT', {available: true}); return 'Warehouse restored.'; });
   bind('retry', async () => { await api(`/deliveries/${selectedId}/retry`, 'POST'); return 'Delivery queued again.'; });
+  api('/configuration').then(config => {
+    document.querySelector('.toolbar').hidden = !config.demo;
+  }).catch(error => { el('notice').textContent = error.message; });
   update();
   setInterval(update, 1500);
 </script>
