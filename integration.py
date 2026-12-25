@@ -38,6 +38,10 @@ def main():
     wait_for(urls['crm'], lambda row: row['status'] == 'delivered')
     failed = wait_for(warehouse, lambda row: row['status'] == 'failed')
     assert [item['outcome'] for item in failed['history']] == ['HTTP 400']
+    failure_page = request(f'{DELIVERIES}?status=failed&limit=1')
+    assert len(failure_page) == 1 and failure_page[0]['id'] == failed['id']
+    expect_error(422, f'{DELIVERIES}?limit=101', 'GET')
+    expect_error(422, f'{DELIVERIES}?status=unknown', 'GET')
 
     request(MODE, 'PUT', {'status': 429})
     request(f'{warehouse}/retry', 'POST')

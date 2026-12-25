@@ -1,20 +1,57 @@
 # RelayDesk
 
-RelayDesk доставляет вебхуки из магазина на склад и в CRM. Если склад недоступен, событие остаётся в PostgreSQL и отправляется повторно. В панели видно, как одна доставка проходит путь `503 → ожидание → 200`, пока вторая независимо доходит до CRM.
+RelayDesk — сервис доставки вебхуков на **FastAPI и PostgreSQL**. Магазин отправляет событие «Заказ оплачен», а RelayDesk доставляет его на склад и в CRM. Если склад недоступен, CRM получает свою копию, а для склада сервис сохраняет событие и повторяет отправку. Панель показывает, что произошло на каждой попытке.
 
-[Видео демо и результаты проверок](https://github.com/Tota-tota/relaydesk/releases/latest) · [Сквозные тесты](https://github.com/Tota-tota/relaydesk/actions/workflows/smoke.yml)
+[Видео и скриншот](https://github.com/Tota-tota/relaydesk/releases/latest) · [GitHub Actions](https://github.com/Tota-tota/relaydesk/actions/workflows/smoke.yml) · [Аудит](AUDIT.md) · [MIT](LICENSE)
 
-[Технический аудит](AUDIT.md) фиксирует исправления и ограничения. API принимает тело запроса до 256 КиБ, а список доставок возвращает сводные поля. Полный payload доступен в карточке доставки через API.
+## Быстрый старт
 
-## Запуск
+Понадобится Docker с Compose. Выполни из корня проекта:
 
 ```sh
 docker compose up --build --wait
 ```
 
-Открой [панель](http://localhost:8000/). Нажми **Pause warehouse**, затем **Send demo order**. После появления `HTTP 503` нажми **Restore warehouse**. В той же карточке появится `HTTP 200`. Список обновляется автоматически. Для доставки со статусом `failed` доступна кнопка **Retry delivery**.
+Открой [панель](http://localhost:8000/) и пройди сценарий сбоя:
 
-API можно изучить в [Swagger UI](http://localhost:8000/docs). Чтобы отправить событие двум получателям, передай `{"payload":{"order_id":418},"destinations":["warehouse","crm"]}` в `POST /deliveries`. Заголовок `Idempotency-Key` возвращает существующие доставки при повторе того же запроса. Если ключ совпал, а запрос изменился, API вернёт `409`.
+1. Нажми **Pause warehouse**, затем **Send demo order**.
+2. Дождись `HTTP 503` в таймлайне события.
+3. Нажми **Restore warehouse**. Следующая успешная попытка появится в той же карточке как `HTTP 200`.
+
+Остановить локальное демо можно командой `docker compose stop`. События сохранятся в томе PostgreSQL.
+
+## API
+
+Интерактивная спецификация доступна в [Swagger UI](http://localhost:8000/docs). Чтобы проверить fan-out, то есть доставку одного события двум получателям, отправь `POST /deliveries` с таким телом:
+
+```json
+{
+  "payload": {"type": "order.paid", "order_id": 418},
+  "destinations": ["warehouse", "crm"]
+}
+```
+
+| Метод | Что делает |
+|---|---|
+| `POST /deliveries` | Сохраняет событие и возвращает ID отдельных доставок. Заголовок `Idempotency-Key` возвращает существующие доставки при повторе. Если тело изменилось, API вернёт `409`. |
+| `GET /deliveries?status=failed&limit=10` | Возвращает до десяти последних неудачных доставок. Допустимы `pending`, `delivered` и `failed`. Без фильтра выводятся все статусы. Максимум — 100 записей. |
+| `GET /deliveries/{id}` | Показывает полное событие и историю попыток конкретной доставки. |
+| `POST /deliveries/{id}/retry` | Запускает новый цикл попыток для доставки в состоянии `failed`. |
+| `GET /metrics` | Показывает глубину очереди, число попыток и возраст самой старой готовой записи. |
+
+Максимальный размер тела запроса — 256 КиБ.
+
+## Как устроена доставка
+
+```text
+Магазин → FastAPI → PostgreSQL → воркер → склад / CRM
+                         ↑          │
+                         └──────────┘ журнал попыток и статусы
+                         ↑
+Панель ───────→ FastAPI ─┘
+```
+
+Событие и доставки записываются одной транзакцией. Воркер выбирает готовую запись, отправляет вебхук, затем фиксирует попытку и обновляет состояние. У каждого получателя своя запись со своим расписанием повторов.
 
 ## Как читать код
 
@@ -35,14 +72,13 @@ API можно изучить в [Swagger UI](http://localhost:8000/docs). Чт�
 - **Получатель недоступен.** Найди последние исходы в таймлайне. По `event_id` и `delivery_id` можно найти ту же попытку в логах. После восстановления получателя повтори исчерпанные доставки из панели.
 - **Доступ.** В демо порты привязаны к loopback. Для панели и API доступна Basic-аутентификация с логином `operator` и паролем из `RELAYDESK_PASSWORD`. Для сетевого развёртывания используй HTTPS, укажи внешний origin в `RELAYDESK_ORIGIN`, отключи `RELAYDESK_DEMO` и замени демо-настройки базы и получателей. Адреса получателей задаёт оператор через `DESTINATION_URL` и `CRM_URL`, а API принимает только имена. Перенаправления воркер не следует.
 
-## Повторить проверку и замеры
+## Сквозные проверки и замеры
 
 ```sh
 RETRY_BASE_SECONDS=1 docker compose up -d --wait
-python smoke.py prepare
-# Скопируй напечатанный идентификатор события.
+delivery_id=$(python smoke.py prepare)
 docker compose restart worker
-python smoke.py recover <delivery-id>
+python smoke.py recover "$delivery_id"
 docker compose up -d --scale worker=2 --wait
 python integration.py
 docker compose up -d --scale worker=1 --wait
@@ -51,6 +87,10 @@ docker compose up -d --scale worker=2 --wait
 python benchmark.py
 ```
 
-В PowerShell для проверки исчерпания попыток задай `$env:RETRY_BASE_SECONDS = '1'` перед `docker compose up -d --wait`.
+Для PowerShell замени первые две строки на `$env:RETRY_BASE_SECONDS = '1'`, `docker compose up -d --wait` и `$deliveryId = python smoke.py prepare`. После перезапуска воркера вызови `python smoke.py recover $deliveryId`.
 
 Бенчмарк отправляет 80 событий через HTTP с восьмью потоками клиента и ждёт подтверждённой доставки каждого события. Время включает HTTP, обработку и опрос состояния. Это замер полного сценария на локальном Compose, поэтому результаты зависят от машины и задержки опроса воркера. Конфигурация и JSON-результаты CI доступны в артефактах запуска и в материалах релиза.
+
+## Лицензия
+
+[MIT](LICENSE), © 2026 Tota-tota.

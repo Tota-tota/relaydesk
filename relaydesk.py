@@ -4,12 +4,13 @@ import os
 import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Literal
 from urllib.error import URLError
 from urllib.request import Request as HTTPRequest, urlopen
 from uuid import UUID, uuid4
 
 import psycopg
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from psycopg.rows import dict_row
@@ -182,10 +183,18 @@ def enqueue(event: Event, idempotency_key: str | None = Header(default=None, min
 
 
 @app.get('/deliveries')
-def deliveries():
+def deliveries(
+    status: Literal['pending', 'delivered', 'failed'] | None = None,
+    limit: int = Query(default=50, ge=1, le=100),
+):
+    query = '''SELECT id, event_id, destination, status, attempts, due, created
+        FROM deliveries'''
+    parameters = [limit]
+    if status is not None:
+        query += ' WHERE status = %s'
+        parameters.insert(0, status)
     with connect() as db:
-        return db.execute('''SELECT id, event_id, destination, status, attempts, due, created
-            FROM deliveries ORDER BY created DESC, id DESC LIMIT 50''').fetchall()
+        return db.execute(query + ' ORDER BY created DESC, id DESC LIMIT %s', parameters).fetchall()
 
 
 @app.get('/deliveries/{delivery_id}')
