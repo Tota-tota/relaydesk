@@ -69,7 +69,7 @@ async def access_control(request: Request, call_next):
             return JSONResponse({'detail': 'Authentication required'}, status_code=401,
                                 headers={'WWW-Authenticate': 'Basic realm="RelayDesk"'})
     if request.method in {'POST', 'PUT'} and request.headers.get('origin'):
-        expected = os.environ.get('RELAYDESK_ORIGIN', str(request.base_url).rstrip('/'))
+        expected = os.environ.get('RELAYDESK_ORIGIN') or str(request.base_url).rstrip('/')
         if request.headers['origin'] != expected:
             return JSONResponse({'detail': 'Origin not allowed'}, status_code=403)
     return await call_next(request)

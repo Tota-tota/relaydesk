@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RelayDesk · Delivery console</title>
+<style>
+  :root { --ink:#15243c; --paper:#f1f5f9; --line:#cad5e2; --accent:#344fc2; --error:#9c3521; --success:#166451; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--paper); color:var(--ink); font:1rem/1.55 'Segoe UI',sans-serif; }
+  header, main { max-width:75rem; margin:auto; padding:1.5rem clamp(1rem,4vw,3rem); }
+  header { display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid var(--line); }
+  h1,h2,p { margin:0; }
+  h1 { font:700 2rem Georgia,serif; letter-spacing:-.05em; }
+  h2 { font:700 1.45rem Georgia,serif; }
+  a { color:var(--accent); }
+  button { font:inherit; color:var(--ink); background:white; border:1px solid var(--line); border-radius:.3rem; padding:.55rem .75rem; cursor:pointer; }
+  button:disabled { opacity:.55; cursor:wait; }
+  button:focus-visible, a:focus-visible { outline:3px solid var(--accent); outline-offset:3px; }
+  .primary { background:var(--accent); color:white; border-color:var(--accent); }
+  .toolbar { display:flex; flex-wrap:wrap; gap:.5rem; margin:1rem 0; }
+  #notice { min-height:2rem; }
+  .console { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.25fr); border:1px solid var(--line); background:white; }
+  section { padding:1.1rem; min-width:0; }
+  section + section { border-left:1px solid var(--line); }
+  ol { list-style:none; padding:0; margin:1rem 0; }
+  #queue button { display:block; width:100%; text-align:left; margin-bottom:.35rem; }
+  #queue [aria-current=true] { border-color:var(--accent); background:#edf0ff; }
+  .mono, time { font: .88rem/1.5 Consolas,monospace; overflow-wrap:anywhere; }
+  .muted { color:#52647a; font-size:.9rem; }
+  .attempt { border-left:2px solid var(--line); padding:.55rem 1rem; margin-left:.45rem; position:relative; }
+  .attempt::before { content:''; background:currentColor; width:.62rem; height:.62rem; border-radius:50%; position:absolute; left:-.36rem; top:1rem; }
+  .bad { color:var(--error); } .good { color:var(--success); }
+  @media(max-width:680px) { .console { grid-template-columns:1fr; } section + section { border-left:0; border-top:1px solid var(--line); } }
+</style>
+<header><h1>RelayDesk</h1><a href="/docs">API reference</a></header>
+<main>
+  <h2>Delivery console</h2>
+  <div class="toolbar">
+    <button class="primary" id="send">Send demo order</button>
+    <button id="offline">Pause warehouse</button>
+    <button id="online">Restore warehouse</button>
+  </div>
+  <p id="notice" role="status"></p>
+  <div class="console">
+    <section aria-labelledby="queue-title"><h2 id="queue-title">Recent deliveries</h2><ol id="queue"></ol></section>
+    <section aria-labelledby="history-title"><h2 id="history-title">Delivery timeline</h2>
+      <p class="mono" id="selected">Select a delivery to see its attempts.</p>
+      <p class="muted" id="state"></p><ol id="history"></ol>
+      <button id="retry" hidden>Retry delivery</button>
+    </section>
+  </div>
+</main>
+<script>
+  let selectedId;
+  let refreshRunning = false;
+  const el = id => document.getElementById(id);
+  const date = value => new Date(value).toLocaleString();
+
+  async function api(path, method = 'GET', body) {
+    const options = {method};
+    if (body !== undefined) {
+      options.headers = {'Content-Type': 'application/json'};
+      options.body = JSON.stringify(body);
+    }
+    const response = await fetch(path, options);
+    const result = await response.json();
+    if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : `Request failed (${response.status})`);
+    return result;
+  }
+
+  async function refresh() {
+    if (refreshRunning) return;
+    refreshRunning = true;
+    try {
+      const rows = await api('/deliveries');
+      const focusedId = document.activeElement?.dataset.deliveryId;
+      el('queue').replaceChildren();
+      if (!rows.length) el('queue').textContent = 'Send a demo order to create the first delivery.';
+      for (const row of rows) {
+        const item = document.createElement('li');
+        const button = document.createElement('button');
+        button.dataset.deliveryId = row.id;
+        button.textContent = `${row.destination} · ${row.status} · ${row.id.slice(0, 8)}`;
+        button.setAttribute('aria-current', String(row.id === selectedId));
+        button.onclick = () => { selectedId = row.id; update(); };
+        item.append(button);
+        el('queue').append(item);
+        if (focusedId === row.id) button.focus({preventScroll: true});
+      }
+      if (!selectedId) return;
+      const id = selectedId;
+      const result = await api(`/deliveries/${id}`);
+      if (id !== selectedId) return;
+      el('selected').textContent = `${result.destination} / ${result.id}`;
+      el('state').textContent = result.status === 'pending'
+        ? `Pending · eligible to send at ${date(result.due)}` : result.status;
+      el('retry').hidden = result.status !== 'failed';
+      el('history').replaceChildren();
+      for (const attempt of result.history) {
+        const item = document.createElement('li');
+        item.className = `attempt ${attempt.outcome.startsWith('HTTP 2') ? 'good' : 'bad'}`;
+        item.textContent = `Attempt ${attempt.number} · ${attempt.outcome} · ${date(attempt.created)}`;
+        el('history').append(item);
+      }
+    } finally { refreshRunning = false; }
+  }
+
+  function update() { return refresh().catch(error => { el('notice').textContent = error.message; }); }
+  function bind(id, action) {
+    el(id).onclick = async () => {
+      el(id).disabled = true;
+      try { el('notice').textContent = await action(); await update(); }
+      catch (error) { el('notice').textContent = error.message; }
+      finally { el(id).disabled = false; }
+    };
+  }
+
+  bind('send', async () => {
+    const result = await api('/deliveries', 'POST', {payload: {event: 'order.paid', order_id: 418}});
+    selectedId = result.id;
+    return 'Demo order queued.';
+  });
+  bind('offline', async () => { await api('/demo/mode', 'PUT', {available: false}); return 'Warehouse paused.'; });
+  bind('online', async () => { await api('/demo/mode', 'PUT', {available: true}); return 'Warehouse restored.'; });
+  bind('retry', async () => { await api(`/deliveries/${selectedId}/retry`, 'POST'); return 'Delivery queued again.'; });
+  update();
+  setInterval(update, 1500);
+</script>
+</html>

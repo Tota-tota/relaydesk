@@ -21,6 +21,9 @@ services:
     command: uvicorn relaydesk:app --host 0.0.0.0
     environment:
       DATABASE_URL: &db-url postgresql://relaydesk:local-demo-password@db/relaydesk
+      RELAYDESK_DEMO: '1'
+      RELAYDESK_PASSWORD: ${RELAYDESK_PASSWORD:-}
+      RELAYDESK_ORIGIN: ${RELAYDESK_ORIGIN:-}
     ports: ['127.0.0.1:8000:8000']
     depends_on:
       db:
@@ -40,11 +43,20 @@ services:
     environment:
       DATABASE_URL: *db-url
       DESTINATION_URL: http://receiver:8000/events
+      CRM_URL: http://crm:8000/events
+      RETRY_BASE_SECONDS: ${RETRY_BASE_SECONDS:-5}
     depends_on:
       api:
         condition: service_healthy
       receiver:
         condition: service_started
+      crm:
+        condition: service_started
     restart: on-failure
+  crm:
+    <<: *app
+    command: uvicorn receiver:app --host 0.0.0.0
+    environment:
+      RECEIVER_STATUS: '200'
 volumes:
   db-data:
