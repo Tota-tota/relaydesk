@@ -62,6 +62,8 @@ app = FastAPI(title='RelayDesk', lifespan=lifespan)
 
 @app.middleware('http')
 async def access_control(request: Request, call_next):
+    if request.method == 'GET' and request.url.path == '/healthz':
+        return await call_next(request)
     password = os.environ.get('RELAYDESK_PASSWORD')
     if password:
         token = base64.b64encode(f'operator:{password}'.encode()).decode()
@@ -79,6 +81,16 @@ async def access_control(request: Request, call_next):
 class Event(BaseModel):
     payload: dict
     destinations: list[str] = Field(default_factory=lambda: ['warehouse'], min_length=1, max_length=2)
+
+
+@app.get('/healthz', include_in_schema=False)
+def health():
+    try:
+        with connect() as db:
+            db.execute('SELECT 1')
+    except psycopg.Error as error:
+        raise HTTPException(503, 'Database unavailable') from error
+    return {'status': 'ok'}
 
 
 @app.post('/deliveries', status_code=202)
