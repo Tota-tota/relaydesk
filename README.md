@@ -36,6 +36,7 @@ API можно изучить в [Swagger UI](http://localhost:8000/docs). Чт�
 ## Повторить проверку и замеры
 
 ```sh
+RETRY_BASE_SECONDS=1 docker compose up -d --wait
 python smoke.py prepare
 # Скопируй напечатанный идентификатор события.
 docker compose restart worker
@@ -47,5 +48,7 @@ python benchmark.py
 docker compose up -d --scale worker=2 --wait
 python benchmark.py
 ```
+
+В PowerShell для проверки исчерпания попыток задай `$env:RETRY_BASE_SECONDS = '1'` перед `docker compose up -d --wait`.
 
 Бенчмарк отправляет 80 событий через HTTP с восьмью потоками клиента и ждёт подтверждённой доставки каждого события. Время включает HTTP, обработку и опрос состояния. Это замер полного сценария на локальном Compose, поэтому результаты зависят от машины и задержки опроса воркера. Конфигурация и JSON-результаты CI доступны в артефактах запуска и в материалах релиза.

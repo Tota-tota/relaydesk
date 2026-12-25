@@ -2,8 +2,10 @@ name: Integration smoke test
 on: [push, pull_request]
 jobs:
   delivery:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 12
+    env:
+      RETRY_BASE_SECONDS: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

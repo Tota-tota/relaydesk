@@ -48,6 +48,16 @@ def main():
     delivered = wait_for(warehouse, lambda row: row['status'] == 'delivered')
     assert [item['outcome'] for item in delivered['history']] == ['HTTP 400', 'HTTP 429', 'HTTP 200']
     assert request(f'{API}/metrics')['succeeded'] >= 2
+
+    request(MODE, 'PUT', {'status': 503})
+    exhausted_id = request(DELIVERIES, 'POST', {'payload': {'order_id': 419}})['id']
+    exhausted_url = f'{DELIVERIES}/{exhausted_id}'
+    exhausted = wait_for(exhausted_url, lambda row: row['status'] == 'failed')
+    assert exhausted['attempts'] == 5 and len(exhausted['history']) == 5
+    request(MODE, 'PUT', {'available': True})
+    request(f'{exhausted_url}/retry', 'POST')
+    recovered = wait_for(exhausted_url, lambda row: row['status'] == 'delivered')
+    assert recovered['attempts'] == 6 and recovered['history'][-1]['number'] == 6
     print('Verified concurrent intake, independent destinations, retry conflict, Retry-After and preserved history.')
 
 
